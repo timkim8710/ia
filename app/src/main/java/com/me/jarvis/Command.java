@@ -1,35 +1,75 @@
 package com.me.jarvis;
 
-/** Turns recognised speech into an action and its argument. Plain Java so it can be tested. */
-public class Command {
-    public static final String WAKE = "computer";
-    public final String action, arg;
+import android.accessibilityservice.AccessibilityService;
+import android.accessibilityservice.GestureDescription;
+import android.graphics.Path;
+import android.os.Bundle;
+import android.util.DisplayMetrics;
+import android.view.accessibility.AccessibilityEvent;
+import android.view.accessibility.AccessibilityNodeInfo;
+import java.util.List;
 
-    private Command(String action, String arg) { this.action = action; this.arg = arg; }
+public class ControlService extends AccessibilityService {
+    static volatile ControlService instance;
+    private static final String[] MONEY = {"mpesa", "safaricom", "bank", "wallet", "com.android.stk"};
 
-    /** Returns null when the sentence does not start with the wake word. */
-    public static Command parse(String heard) {
-        String s = heard.toLowerCase(java.util.Locale.ROOT)
-                .replaceAll("[^a-z0-9*#' ]", " ").replaceAll("\\s+", " ").trim();
-        if (s.startsWith("hey ")) s = s.substring(4);
-        if (!s.equals(WAKE) && !s.startsWith(WAKE + " ")) return null;
-        s = s.substring(WAKE.length()).trim();
-        switch (s) {
-            case "go home": case "home": return new Command("home", "");
-            case "go back": case "back": return new Command("back", "");
-            case "recent apps": return new Command("recents", "");
-            case "notifications": case "show notifications": return new Command("notifications", "");
-            case "lock": case "lock phone": case "lock the phone": return new Command("lock", "");
-            case "scroll down": return new Command("down", "");
-            case "scroll up": return new Command("up", "");
-            case "volume up": return new Command("louder", "");
-            case "volume down": return new Command("quieter", "");
-            case "stop listening": return new Command("stop", "");
+    @Override protected void onServiceConnected() { instance = this; }
+    @Override public void onDestroy() { instance = null; super.onDestroy(); }
+    @Override public void onAccessibilityEvent(AccessibilityEvent event) {}
+    @Override public void onInterrupt() {}
+
+    /** True when a money app is in front, or when we cannot tell. */
+    private boolean unsafeScreen() {
+        AccessibilityNodeInfo root = getRootInActiveWindow();
+        if (root == null || root.getPackageName() == null) return true;
+        String pkg = root.getPackageName().toString().toLowerCase();
+        for (String m : MONEY) if (pkg.contains(m)) return true;
+        return false;
+    }
+
+    String run(Command c) {
+        switch (c.action) {
+            case "home": performGlobalAction(GLOBAL_ACTION_HOME); return "Home";
+            case "back": performGlobalAction(GLOBAL_ACTION_BACK); return "Back";
+            case "recents": performGlobalAction(GLOBAL_ACTION_RECENTS); return "Recent apps";
+            case "notifications": performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS); return "Notifications";
+            case "lock": performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN); return "Locked";
             default: break;
         }
-        for (String verb : new String[] {"open", "call", "tap", "type"}) {
-            if (s.startsWith(verb + " ")) return new Command(verb, s.substring(verb.length() + 1));
+        if (unsafeScreen()) return "Blocked on this screen";
+        if (c.action.equals("down")) return swipe(0.75f, 0.25f);
+        if (c.action.equals("up")) return swipe(0.25f, 0.75f);
+        if (c.action.equals("tap")) return tap(c.arg);
+        if (c.action.equals("type")) return type(c.arg);
+        return "I heard: " + c.arg;
+    }
+
+    private String swipe(float from, float to) {
+        DisplayMetrics d = getResources().getDisplayMetrics();
+        Path p = new Path();
+        p.moveTo(d.widthPixels / 2f, d.heightPixels * from);
+        p.lineTo(d.widthPixels / 2f, d.heightPixels * to);
+        dispatchGesture(new GestureDescription.Builder()
+                .addStroke(new GestureDescription.StrokeDescription(p, 0, 300)).build(), null, null);
+        return "Scrolled";
+    }
+
+    private String tap(String label) {
+        List<AccessibilityNodeInfo> found = getRootInActiveWindow().findAccessibilityNodeInfosByText(label);
+        for (AccessibilityNodeInfo node : found) {
+            for (AccessibilityNodeInfo n = node; n != null; n = n.getParent()) {
+                if (n.isClickable() && n.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return "Tapped " + label;
+            }
         }
-        return new Command("unknown", s);
+        return "Can't see " + label;
+    }
+
+    private String type(String text) {
+        AccessibilityNodeInfo box = getRootInActiveWindow().findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+        if (box == null || box.isPassword()) return "Tap a normal text box first";
+        Bundle b = new Bundle();
+        b.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text);
+        box.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, b);
+        return "Typed";
     }
 }
